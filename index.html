@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Foodwise · Meal log</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:1020px;padding:4vw;background:#0c1e29;color:#eff6fa;font:16px/1.55 system-ui,sans-serif}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid #314d5c;padding-bottom:20px}
+strong{font-size:24px;letter-spacing:-1px}
+small{font-size:12px;letter-spacing:1px;color:#72dec8;font-weight:bold}
+h1{font-size:clamp(26px,5vw,40px);letter-spacing:-1.6px;margin:36px 0 4px}
+h2{font-size:19px;margin:0 0 14px}
+p,footer{color:#b1c8d3;margin:0 0 18px}
+main{display:grid;grid-template-columns:3fr 2fr;gap:20px;align-items:start}
+section,aside{background:#162f40;padding:24px;border-radius:18px;border:1px solid #284556}
+label{display:block;font-weight:600;font-size:14px}
+textarea,select,input,button{border:1px solid #436174;border-radius:9px;background:#102533;color:inherit;font:inherit;padding:10px 12px}
+textarea,select{width:100%;margin:6px 0 16px;resize:vertical}
+button{color:#092a2b;background:#70dcc6;cursor:pointer;font-weight:700;border:0}
+button:disabled{opacity:0.55;cursor:default}
+button:hover{filter:brightness(1.1)}
+input{width:104px;text-align:right}
+.row{padding:10px 0;border-top:1px solid #36505e;text-transform:capitalize}
+.row button{font-size:13px;color:#b9d2dc;background:#284858}
+#status{color:#ffe1a9;margin:12px 0 0}
+#draft{margin-top:18px}
+#stats,#preview{font-weight:600;color:#80e1cd;line-height:1.8}
+footer{font-size:13px;margin-top:22px}
+@media(max-width:720px){main{grid-template-columns:1fr}section,aside{padding:16px}header small{font-size:10px}}
+</style>
+<header><strong>Foodwise</strong><small>LOCAL DEMO</small></header>
+<h1>Log a meal</h1>
+<p>Describe your meal, check the portions and save it to today's log.</p>
+<main>
+<section>
+<form id="entry">
+<label for="text">What did you eat?</label>
+<textarea id="text" rows="3" required maxlength="500">4 rotis, butter chicken, 300 g rice</textarea>
+<label for="moment">Meal</label>
+<select id="moment"><option>breakfast</option><option>lunch</option><option selected>dinner</option><option>snack</option></select>
+<button>Review portions</button>
+</form>
+<div id="draft" hidden>
+<h2>Portions in grams</h2>
+<div id="portions"></div>
+<p id="preview" aria-live="polite"></p>
+<button id="save">Confirm and save</button>
+</div>
+<div role="status" id="status"></div>
+</section>
+<aside>
+<h2>Today</h2>
+<p id="stats"></p>
+<div id="history"></div>
+</aside>
+</main>
+<footer>Sample foods: roti, butter chicken, rice, dal, idli and curd. Values are illustrative. A dash indicates missing data. Records stay in a local SQLite file.</footer>
+<script>
+const el = id => document.getElementById(id);
+const message = value => el('status').textContent = value;
+const summary = t => t.kcal+' kcal · '+t.protein_g+' g protein · '+(t.sodium_mg ?? '—')+' mg sodium';
+const post = data => ({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+async function api(path, options){
+  const r=await fetch('/api/'+path,options);
+  if(r.status===204)return;
+  const data=await r.json();
+  if(!r.ok)throw Error(data.error);
+  return data;
+}
+function row(name){
+  const div=document.createElement('div');
+  div.className='row';
+  div.textContent=name;
+  return div;
+}
+async function load(){
+  const data=await api('meals');
+  el('stats').textContent=data.meals.length ? summary(data.totals) : 'No meals saved yet.';
+  el('history').replaceChildren();
+  for(const meal of data.meals){
+    const div=row(meal.moment+' · '+meal.items.map(x=>x.food+' '+x.grams+' g').join(', '));
+    const remove=document.createElement('button');
+    remove.textContent='Delete';
+    remove.onclick=async()=>{
+      try{await api('meals/'+meal.id,{method:'DELETE'});await load()}
+      catch(e){message(e.message)}
+    };
+    div.append(remove);
+    el('history').append(div);
+  }
+}
+let version=0;
+const items=()=>Array.from(el('portions').querySelectorAll('input'),i=>({food:i.name,grams:Number(i.value)}));
+async function update(){
+  const current=++version;
+  el('save').disabled=true;
+  el('preview').textContent='';
+  try{
+    const data=await api('preview',post({items:items()}));
+    if(current!==version)return;
+    el('preview').textContent=summary(data.totals);
+    el('save').disabled=false;
+    message('');
+  }catch(e){if(current===version)message(e.message)}
+}
+el('text').oninput=()=>{version++;el('draft').hidden=true;message('')};
+el('entry').onsubmit=async e=>{
+  e.preventDefault();
+  const current=++version;
+  try{
+    const data=await api('preview',post({text:el('text').value}));
+    if(current!==version)return;
+    el('portions').replaceChildren();
+    for(const item of data.items){
+      const div=row(item.food);
+      const input=document.createElement('input');
+      Object.assign(input,{type:'number',min:'0.001',max:'5000',step:'any',value:item.grams,name:item.food,oninput:update});
+      input.setAttribute('aria-label',item.food+' in grams');
+      div.append(input);
+      el('portions').append(div);
+    }
+    el('draft').hidden=false;
+    el('preview').textContent=summary(data.totals);
+    el('save').disabled=false;
+    message('');
+  }catch(err){if(current===version)message(err.message)}
+};
+el('save').onclick=async()=>{
+  el('save').disabled=true;
+  try{
+    await api('meals',post({moment:el('moment').value,items:items(),confirmed:true}));
+    el('draft').hidden=true;
+    el('text').value='';
+    message('Meal saved.');
+    await load();
+  }catch(e){message(e.message);el('save').disabled=false}
+};
+load().catch(e=>message(e.message));
+</script>
+</html>
